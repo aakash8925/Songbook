@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env*.local
+Passwrods.txt
+BUILD_PROMPT.md
+*.sql
+all_pages_combined.txt
+parse_songs.py
+prototype.html
+scripts/

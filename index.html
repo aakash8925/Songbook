@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ta">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#8e1f2f">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <title>Christmas Songbook</title>
+</head>
+<body>
+  <div id="app">
+    <div id="adminbar" hidden>
+      <div class="admin-top">
+        <span>ADMIN</span>
+        <span id="adminMsg" class="admin-msg" aria-live="polite"></span>
+        <button id="adminSignOut" type="button">Sign out</button>
+      </div>
+      <div class="admin-controls">
+        <label><input type="checkbox" id="goLive" checked> Send my song to everyone</label>
+        <label><input type="checkbox" id="allowSuggest" checked> Allow suggestions</label>
+      </div>
+      <div class="admin-actions">
+        <button id="adminEditThis" type="button" hidden>Edit this song</button>
+        <button id="adminManageSongs" type="button">Manage songs</button>
+        <button id="adminAddSong" type="button">+ Add song</button>
+      </div>
+    </div>
+    <header>
+      <button id="homeBtn" type="button" aria-label="Home">⌂</button>
+      <button id="songsBtn" type="button">Songs</button>
+      <span class="sp"></span>
+      <span id="connStatus" class="conn" hidden aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connText">Reconnecting</span>
+      </span>
+      <button id="fitToggle" class="chip" type="button" hidden aria-pressed="true">Fit</button>
+      <button id="smaller" type="button" aria-label="Smaller text">A−</button>
+      <button id="bigger" type="button" aria-label="Larger text">A+</button>
+      <button id="theme" type="button" aria-label="Light or dark">◐</button>
+    </header>
+    <main class="screen">
+      <section id="home" hidden>
+        <div class="cover">
+          <h1>கிறிஸ்துமஸ்<br>பாடல்கள்</h1>
+          <p>2026</p>
+        </div>
+        <button id="now" type="button" hidden></button>
+        <label id="followWrap" class="follow" hidden>
+          <input type="checkbox" id="followAdmin">
+          <span>Follow admin</span>
+        </label>
+        <button id="openPad" class="cta" type="button">Go to song number</button>
+        <button id="browseAll" class="alt" type="button">Browse all songs</button>
+      </section>
+      <section id="list" hidden>
+        <input type="search" id="q" placeholder="Number or title" aria-label="Search songs" autocomplete="off">
+        <div class="tabs">
+          <button id="byNo" type="button" aria-pressed="true">By number</button>
+          <button id="byAz" type="button" aria-pressed="false">Book index</button>
+        </div>
+        <div id="rows"></div>
+      </section>
+      <section id="song" hidden>
+        <article id="page"></article>
+      </section>
+      <section id="admin" hidden></section>
+      <section id="statusView" hidden></section>
+    </main>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <nav id="nav" hidden>
+    <p id="shareMsg" class="share-msg" hidden aria-live="polite"></p>
+    <button id="share" type="button" hidden>Broadcast to everyone</button>
+    <div class="navrow">
+      <button id="prev" type="button">‹ Previous</button>
+      <button id="where" type="button"></button>
+      <button id="next" type="button">Next ›</button>
+    </div>
+  </nav>
+  <div class="back" id="modal" hidden>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
