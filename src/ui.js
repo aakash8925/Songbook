@@ -2,12 +2,18 @@ import {
   buildSongsJsonExport,
   filterSongs,
   getAdjacentSong,
-  getLastNumber,
   getNextAvailableNumber,
+  getOrderSnapshot,
   getSong,
   getSongs,
   isSongCustomized,
+  setOrderSnapshot,
 } from './songs.js';
+
+const DAYS_WINDOW = 7;
+const GLOW_STEP_MS = 1000;
+const AUTO_OPEN_MS = 4000;
+const LOCK_MS = 10000;
 import { navigate } from './router.js';
 import { getLiveState, isLiveConfigured, suggestSong } from './live.js';
 import {
@@ -15,6 +21,7 @@ import {
   deleteAdminSong,
   fetchBroadcastCounts,
   isAdminUser,
+  readAppSetting,
   saveAdminSong,
   saveAppSetting,
   scheduleAdminSong,
@@ -99,27 +106,52 @@ export function btn(cls, text, onClick) {
 
 let currentView = 'home';
 let currentSong = null;
-let order = 'number';
 let fontSize = Number(store.get('size')) || 21;
+
+function hasAppliedOrder() {
+  return Boolean(getOrderSnapshot()?.order?.length);
+}
+
+function getEffectiveSongOrder() {
+  const saved = store.get('songOrder');
+  const hasSnap = hasAppliedOrder();
+  if (saved === 'sung') return hasSnap ? 'sung' : 'number';
+  if (saved === 'number' || saved === 'book') return saved;
+  return hasSnap ? 'sung' : 'number';
+}
+
+function setSongOrder(nextOrder) {
+  store.set('songOrder', nextOrder);
+  syncOrderUI();
+}
 let fitLines = store.get('fitLines') !== 'false';
 let fontPresetId = store.get('fontPreset') || 'noto-sans';
 let wakeSentinel = null;
 let toastTimer = null;
-let shareMsgTimer = null;
+let bannerTimer = null;
 let adminMsgTimer = null;
-let barsTimer = null;
-let barsVisible = false;
+let sheetGlowTimer = null;
+let sheetAutoTimer = null;
+let lockTimer = null;
+let shareErrTimer = null;
 let sendingShare = false;
+let broadcastLockUntil = 0;
+let shareErrorUntil = 0;
+let bannerSong = null;
 let skipNextAdminDebounceFor = null;
 let resizeRaf = null;
 
-function applyFontSize(delta) {
-  fontSize = Math.min(30, Math.max(14, fontSize + delta));
+function setFontSize(nextSize) {
+  fontSize = Math.min(36, Math.max(16, Math.round(nextSize)));
   document.documentElement.style.setProperty('--size', `${fontSize}px`);
   store.set('size', fontSize);
   if (currentView === 'song') {
     fitSongLines($('page'));
   }
+}
+
+function applyFontSize(delta) {
+  setFontSize(fontSize + delta);
 }
 
 export function applyFontPreset(presetId, { persist = true } = {}) {
@@ -140,9 +172,54 @@ export function applyFontPreset(presetId, { persist = true } = {}) {
   }
 }
 
+function renderThemeIcon(themeName) {
+  const btnEl = $('theme');
+  if (!btnEl) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '24');
+  svg.setAttribute('height', '24');
+  svg.setAttribute('aria-hidden', 'true');
+
+  if (themeName === 'dark') {
+    svg.setAttribute('fill', 'currentColor');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z');
+    svg.append(path);
+    btnEl.setAttribute('aria-label', 'Switch to light mode');
+  } else {
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '12');
+    c.setAttribute('cy', '12');
+    c.setAttribute('r', '4.5');
+    svg.append(c);
+    for (const [x1, y1, x2, y2] of [
+      [12, 2.5, 12, 5], [12, 19, 12, 21.5],
+      [2.5, 12, 5, 12], [19, 12, 21.5, 12],
+      [5.3, 5.3, 7.1, 7.1], [16.9, 16.9, 18.7, 18.7],
+      [16.9, 7.1, 18.7, 5.3], [5.3, 18.7, 7.1, 16.9],
+    ]) {
+      const l = document.createElementNS(ns, 'line');
+      l.setAttribute('x1', String(x1));
+      l.setAttribute('y1', String(y1));
+      l.setAttribute('x2', String(x2));
+      l.setAttribute('y2', String(y2));
+      svg.append(l);
+    }
+    btnEl.setAttribute('aria-label', 'Switch to dark mode');
+  }
+  btnEl.replaceChildren(svg);
+}
+
 function applyTheme(themeName) {
   document.documentElement.dataset.theme = themeName;
   store.set('theme', themeName);
+  renderThemeIcon(themeName);
 }
 
 /**
@@ -220,9 +297,22 @@ export function fitSongLines(articleEl) {
 }
 
 function renderSongBody(container, song, { showHeaderTitle = false } = {}) {
-  const nodes = [el('div', 'num', song.number)];
-  if (showHeaderTitle && song.title) {
-    nodes.push(el('h2', null, song.title));
+  const nodes = [el('div', 'num-label', 'பாடல் எண்')];
+  if (showHeaderTitle) {
+    nodes.push(el('div', 'num', song.number));
+  } else {
+    const numBtn = el('button', 'num-jump');
+    numBtn.type = 'button';
+    numBtn.setAttribute('aria-label', `Song ${song.number}, tap to jump to song number`);
+    numBtn.append(el('span', 'num', song.number), el('span', 'num-caret', '▾'));
+    numBtn.onclick = (e) => {
+      e.stopPropagation();
+      openKeypad();
+    };
+    nodes.push(numBtn);
+  }
+  if (song.title) {
+    nodes.push(el('h2', showHeaderTitle ? null : 'reader-song-title', song.title));
   }
   if (song.note) {
     nodes.push(el('p', 'note', song.note));
@@ -264,48 +354,20 @@ async function releaseWakeLock() {
   }
 }
 
-function hideBars() {
-  clearTimeout(barsTimer);
-  barsVisible = false;
-  document.body.classList.remove('bars-open');
-  document.querySelector('header')?.classList.remove('is-visible');
-  $('nav')?.classList.remove('is-visible');
-}
-
-function scheduleHideBars() {
-  clearTimeout(barsTimer);
-  barsTimer = window.setTimeout(hideBars, 3000);
-}
-
-function showBars() {
-  barsVisible = true;
-  document.body.classList.add('bars-open');
-  document.querySelector('header')?.classList.add('is-visible');
-  $('nav')?.classList.add('is-visible');
-  scheduleHideBars();
-}
-
-function toggleBars() {
-  if (barsVisible) {
-    hideBars();
-  } else {
-    showBars();
-  }
-}
-
 function setVisibleScreen(screenId) {
   if (currentView === 'song' && screenId !== 'song') {
     cancelPendingAdminSong();
   }
   currentView = screenId;
+  document.body.classList.toggle('in-home', screenId === 'home');
   document.body.classList.toggle('in-reader', screenId === 'song');
   ['home', 'list', 'song', 'admin', 'statusView'].forEach((id) => {
     $(id).hidden = id !== screenId;
   });
   $('nav').hidden = screenId !== 'song';
-  $('fitToggle').hidden = screenId !== 'song';
+  $('indexBtn').hidden = screenId !== 'song';
   $('adminEditThis').hidden = !(isAdminUser() && screenId === 'song' && currentSong != null);
-  hideBars();
+  closeSheet();
   if (screenId === 'song') {
     acquireWakeLock();
   } else {
@@ -313,53 +375,147 @@ function setVisibleScreen(screenId) {
   }
 }
 
-function setShareMsg(message) {
-  clearTimeout(shareMsgTimer);
-  const node = $('shareMsg');
-  if (!message) {
-    node.hidden = true;
-    node.textContent = '';
-    return;
-  }
-  node.textContent = message;
-  node.hidden = false;
-  shareMsgTimer = window.setTimeout(() => {
-    node.hidden = true;
-    node.textContent = '';
-  }, 8000);
-}
-
-function setAdminStatus(message, isError = false) {
-  clearTimeout(adminMsgTimer);
-  const node = $('adminMsg');
-  node.textContent = message || '';
-  node.classList.toggle('err', Boolean(isError));
-  if (message && message !== 'Sending…' && message !== 'Saving…') {
-    adminMsgTimer = window.setTimeout(() => {
-      node.textContent = '';
-      node.classList.remove('err');
-    }, 5000);
-  }
+function makeMegaphoneSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const p1 = document.createElementNS(ns, 'path');
+  p1.setAttribute('d', 'M3 11v2a1 1 0 0 0 1 1h3l9 4V6l-9 4H4a1 1 0 0 0-1 1z');
+  const p2 = document.createElementNS(ns, 'path');
+  p2.setAttribute('d', 'M19 9a4 4 0 0 1 0 6');
+  svg.append(p1, p2);
+  return svg;
 }
 
 function updateShareButton() {
   const live = getLiveState();
-  const admin = isAdminUser();
-  const share = $('share');
-  share.hidden = !live.configured || admin || currentView !== 'song' || currentSong === live.groupSong;
-  if (share.hidden) return;
-  if (sendingShare) {
-    share.disabled = true;
-    share.textContent = 'Sending…';
+  const show = live.configured && currentView === 'song';
+  const isLocked = Date.now() < broadcastLockUntil || currentSong === live.groupSong;
+  const isErr = Date.now() < shareErrorUntil;
+
+  for (const buttonEl of [$('share')]) {
+    if (!buttonEl) continue;
+    buttonEl.hidden = !show;
+    if (!show) continue;
+    buttonEl.classList.toggle('is-error', isErr);
+    if (sendingShare) {
+      buttonEl.disabled = true;
+      buttonEl.replaceChildren(el('span', null, 'பகிரப்படுகிறது…'));
+    } else if (isErr) {
+      buttonEl.disabled = false;
+      buttonEl.replaceChildren(el('span', null, 'மீண்டும் முயலவும்'));
+    } else if (isLocked) {
+      buttonEl.disabled = true;
+      buttonEl.replaceChildren(el('span', null, 'பகிரப்பட்டது ✓'));
+    } else {
+      buttonEl.disabled = false;
+      buttonEl.replaceChildren(makeMegaphoneSvg(), el('span', null, 'எல்லோருக்கும் பகிரவும்'));
+    }
+  }
+}
+
+export function triggerBroadcastLock() {
+  broadcastLockUntil = Date.now() + LOCK_MS;
+  clearTimeout(lockTimer);
+  updateShareButton();
+  lockTimer = window.setTimeout(() => {
+    broadcastLockUntil = 0;
+    updateShareButton();
+  }, LOCK_MS + 25);
+}
+
+function hideLiveBanner() {
+  clearTimeout(bannerTimer);
+  bannerSong = null;
+  const banner = $('liveBanner');
+  if (banner) banner.hidden = true;
+}
+
+function showLiveBanner(songNumber) {
+  const song = getSong(songNumber);
+  if (!song) return;
+  bannerSong = songNumber;
+  const banner = $('liveBanner');
+  banner.textContent = `குழு பாடல் ${songNumber} பாடுகிறது · சேரவும்`;
+  banner.hidden = false;
+  clearTimeout(bannerTimer);
+  bannerTimer = window.setTimeout(hideLiveBanner, 8000);
+}
+
+function showSimpleToast(message, durationMs = 3000) {
+  const toast = $('toast');
+  toast.replaceChildren(el('p', 'eyebrow', message));
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(hideToast, durationMs);
+}
+
+export function handleIncomingBroadcast(songNumber) {
+  const song = getSong(songNumber);
+  if (!song) return;
+  triggerBroadcastLock();
+  renderLiveChrome();
+
+  if (isAdminUser() && currentView === 'song' && currentSong === songNumber) {
     return;
   }
-  if (live.pendingSuggestedSong === currentSong) {
-    share.disabled = true;
-    share.textContent = 'Sent ✓ waiting for admin';
+
+  const sheetOpen = !$('modal').hidden;
+  if ($('followAdmin').checked && !sheetOpen) {
+    hideLiveBanner();
+    navigate(`#/song/${songNumber}`);
+    showSimpleToast(`குழுவுடன் மாறியது · பாடல் ${songNumber}`, 3000);
     return;
   }
-  share.disabled = false;
-  share.textContent = 'Broadcast to everyone';
+
+  if (currentView !== 'song' || currentSong !== songNumber) {
+    showLiveBanner(songNumber);
+  }
+}
+
+function createGroupChoirIllustration() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 180 76');
+  svg.setAttribute('width', '160');
+  svg.setAttribute('height', '68');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    svg.append(node);
+    return node;
+  };
+
+  // Left singer
+  add('circle', { cx: '34', cy: '28', r: '9', fill: 'currentColor', opacity: '0.82' });
+  add('path', { d: 'M18 66c0-11 7-18 16-18s16 7 16 18H18z', fill: 'currentColor', opacity: '0.82' });
+  // Right singer
+  add('circle', { cx: '146', cy: '28', r: '9', fill: 'currentColor', opacity: '0.82' });
+  add('path', { d: 'M130 66c0-11 7-18 16-18s16 7 16 18h-32z', fill: 'currentColor', opacity: '0.82' });
+  // Center-left singer
+  add('circle', { cx: '66', cy: '24', r: '10', fill: 'var(--pine)' });
+  add('path', { d: 'M48 66c0-12 8-20 18-20s18 8 18 20H48z', fill: 'var(--pine)' });
+  // Santa Claus silhouette (center-right with hat, pom-pom & beard)
+  add('circle', { cx: '112', cy: '25', r: '10', fill: 'currentColor' });
+  add('path', { d: 'M102 18l10-13 11 13H102z', fill: 'currentColor' });
+  add('circle', { cx: '124', cy: '8', r: '3', fill: 'currentColor' });
+  add('rect', { x: '100', y: '17', width: '24', height: '4', rx: '2', fill: 'var(--page)' });
+  add('path', { d: 'M104 29c0 6 3.5 11 8 11s8-5 8-11h-16z', fill: 'var(--page)', opacity: '0.9' });
+  add('path', { d: 'M92 66c0-13 9-21 20-21s20 8 20 21H92z', fill: 'currentColor' });
+  // Musical notes
+  add('path', { d: 'M86 12v10a3 3 0 1 1-2-2.8V10l8-2v9a3 3 0 1 1-2-2.8V11l-4 1z', fill: 'var(--pine)' });
+
+  return svg;
 }
 
 export function renderLiveChrome() {
@@ -385,14 +541,26 @@ export function renderLiveChrome() {
 
   const now = $('now');
   const groupSongObj = live.groupSong != null ? getSong(live.groupSong) : null;
-  now.hidden = !groupSongObj;
+  now.hidden = false;
+  now.className = groupSongObj ? 'now-card' : 'now-card is-empty';
   if (groupSongObj) {
-    const info = el('div');
-    info.append(
-      el('small', null, 'The group is singing'),
-      el('span', null, `${groupSongObj.number}. ${groupSongObj.title}`),
+    now.disabled = false;
+    now.replaceChildren(
+      el('div', 'now-illus'),
+      el('span', 'now-kicker', 'The group is singing'),
+      el('div', 'now-num', groupSongObj.number),
+      el('div', 'now-title', groupSongObj.title),
+      el('span', 'now-hint', 'Tap to join the song →'),
     );
-    now.replaceChildren(info, el('span', 'now-arrow', '›'));
+    now.firstChild.append(createGroupChoirIllustration());
+  } else {
+    now.disabled = true;
+    now.replaceChildren(
+      el('div', 'now-illus'),
+      el('span', 'now-kicker', 'The group is singing'),
+      el('div', 'now-title', live.configured ? 'Waiting for the group leader…' : 'Open a song from Search Songs below'),
+    );
+    now.firstChild.append(createGroupChoirIllustration());
   }
 
   const eyebrow = $('groupEyebrow');
@@ -406,13 +574,95 @@ export function renderLiveChrome() {
   }
 }
 
+function clearSheetTimers() {
+  if (sheetGlowTimer) {
+    clearInterval(sheetGlowTimer);
+    sheetGlowTimer = null;
+  }
+  if (sheetAutoTimer) {
+    clearTimeout(sheetAutoTimer);
+    sheetAutoTimer = null;
+  }
+  $('sheet')?.querySelectorAll('.is-glow').forEach((n) => n.classList.remove('is-glow'));
+}
+
 export function closeSheet() {
+  clearSheetTimers();
   $('modal').hidden = true;
+  $('modal').classList.remove('is-centered');
+  $('sheet').classList.remove('is-centered');
 }
 
 export function openSheet(...nodes) {
+  clearSheetTimers();
+  $('modal').classList.remove('is-centered');
+  $('sheet').classList.remove('is-centered');
   $('sheet').replaceChildren(...nodes);
   $('modal').hidden = false;
+}
+
+export function openCenteredSheet(...nodes) {
+  clearSheetTimers();
+  $('modal').classList.add('is-centered');
+  $('sheet').classList.add('is-centered');
+  $('sheet').replaceChildren(...nodes);
+  $('modal').hidden = false;
+}
+
+export function openIndexSheet() {
+  const hasSnap = hasAppliedOrder();
+  const activeOrder = getEffectiveSongOrder();
+
+  const head = el('div', 'sheet-head');
+  const closeBtn = btn('sheet-close', '✕', closeSheet);
+  closeBtn.setAttribute('aria-label', 'Close');
+  head.append(el('h2', null, 'பாடல்களின் வரிசை'), closeBtn);
+
+  const list = el('div', 'home-tabs');
+  const specs = [
+    ...(hasSnap ? [{ id: 'sung', label: 'அதிகம் பாடியவை' }] : []),
+    { id: 'number', label: 'எண் வரிசை படி' },
+    { id: 'book', label: 'புத்தக வரிசை படி' },
+  ];
+
+  const chips = specs.map((spec) => {
+    const chip = btn(
+      `home-chip${activeOrder === spec.id ? ' is-primary' : ''}`,
+      spec.label,
+      () => {
+        setSongOrder(spec.id);
+        closeSheet();
+        navigate('#/songs');
+      },
+    );
+    return chip;
+  });
+
+  list.append(...chips);
+  openSheet(head, list);
+
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (reducedMotion || !chips.length) return;
+
+  const stopAuto = () => clearSheetTimers();
+  const sheetEl = $('sheet');
+  sheetEl.addEventListener('pointerdown', stopAuto, { once: true });
+  sheetEl.addEventListener('touchstart', stopAuto, { once: true, passive: true });
+  sheetEl.addEventListener('wheel', stopAuto, { once: true, passive: true });
+  sheetEl.addEventListener('scroll', stopAuto, { once: true, passive: true });
+
+  let glowIdx = 0;
+  chips[0].classList.add('is-glow');
+  sheetGlowTimer = window.setInterval(() => {
+    chips.forEach((c) => c.classList.remove('is-glow'));
+    glowIdx = (glowIdx + 1) % chips.length;
+    chips[glowIdx].classList.add('is-glow');
+  }, GLOW_STEP_MS);
+
+  sheetAutoTimer = window.setTimeout(() => {
+    closeSheet();
+    navigate('#/songs');
+  }, AUTO_OPEN_MS);
 }
 
 export function hideToast() {
@@ -551,6 +801,7 @@ function recordRecentSong(number) {
 export function renderHome() {
   setVisibleScreen('home');
   renderLiveChrome();
+  syncOrderUI();
   const recent = getRecentSongs();
   $('recentWrap').hidden = recent.length === 0;
   if (recent.length) {
@@ -565,23 +816,83 @@ export function renderHome() {
   window.scrollTo(0, 0);
 }
 
+function syncOrderUI() {
+  const hasSnap = hasAppliedOrder();
+  const activeOrder = getEffectiveSongOrder();
+  $('homeTabMost').hidden = !hasSnap;
+  $('byMost').hidden = !hasSnap;
+
+  $('homeTabMost').classList.toggle('is-primary', activeOrder === 'sung');
+  $('homeTabNo').classList.toggle('is-primary', activeOrder === 'number');
+  $('homeTabAz').classList.toggle('is-primary', activeOrder === 'book');
+
+  $('byMost').setAttribute('aria-pressed', String(activeOrder === 'sung'));
+  $('byNo').setAttribute('aria-pressed', String(activeOrder === 'number'));
+  $('byAz').setAttribute('aria-pressed', String(activeOrder === 'book'));
+}
+
+export function onOrderSnapshotChange() {
+  syncOrderUI();
+  if (currentView === 'list') {
+    renderRows();
+  } else if (currentView === 'song' && currentSong != null) {
+    const activeOrder = getEffectiveSongOrder();
+    const prevSong = getAdjacentSong(currentSong, -1, activeOrder);
+    const nextSong = getAdjacentSong(currentSong, 1, activeOrder);
+    $('prev').disabled = !prevSong;
+    $('next').disabled = !nextSong;
+  }
+}
+
 export function renderRows() {
   const live = getLiveState();
-  const list = filterSongs($('q').value, order);
-  const rows = list.map((s) => {
+  const snap = getOrderSnapshot();
+  syncOrderUI();
+  const activeOrder = getEffectiveSongOrder();
+  const query = $('q').value.trim();
+  const list = filterSongs(query, query ? 'number' : activeOrder);
+
+  const makeRow = (s) => {
     const row = el('button', `row${s.number === live.groupSong ? ' live' : ''}`);
     row.type = 'button';
     row.append(el('b', null, s.number), el('span', null, s.title));
     row.onclick = () => navigate(`#/song/${s.number}`);
     return row;
-  });
-  if (!rows.length) {
-    rows.push(el('p', 'note', 'No song matches. Try the number.'));
+  };
+
+  if (!list.length) {
+    $('rows').replaceChildren(el('p', 'note', 'No song matches. Try the number.'));
+    return;
   }
-  $('rows').replaceChildren(...rows);
+
+  if (query) {
+    $('rows').replaceChildren(
+      el('div', 'list-section-head', 'எல்லா பாடல்களிலும் தேடல்'),
+      ...list.map(makeRow),
+    );
+    return;
+  }
+
+  if (activeOrder === 'sung' && snap?.order?.length) {
+    const sungSet = new Set(snap.order.slice(0, snap.sungCount || 0).map(Number));
+    const sungList = list.filter((s) => sungSet.has(s.number));
+    const otherList = list.filter((s) => !sungSet.has(s.number));
+    const nodes = [];
+    if (sungList.length) {
+      nodes.push(el('div', 'list-section-head', 'அதிகம் பாடியவை'), ...sungList.map(makeRow));
+    }
+    if (otherList.length) {
+      nodes.push(el('div', 'list-section-head', 'மற்ற பாடல்கள்'), ...otherList.map(makeRow));
+    }
+    $('rows').replaceChildren(...nodes);
+    return;
+  }
+
+  $('rows').replaceChildren(...list.map(makeRow));
 }
 
 export function renderList() {
+  $('q').value = '';
   setVisibleScreen('list');
   renderRows();
   window.scrollTo(0, 0);
@@ -594,10 +905,10 @@ export function renderSong(number) {
     return;
   }
 
-  if (currentSong !== number) {
-    setShareMsg('');
-  }
   currentSong = number;
+  if (bannerSong === number) {
+    hideLiveBanner();
+  }
   recordRecentSong(number);
   setVisibleScreen('song');
 
@@ -605,14 +916,11 @@ export function renderSong(number) {
   const page = $('page');
   renderSongBody(page, song);
 
-  const prevSong = getAdjacentSong(number, -1);
-  const nextSong = getAdjacentSong(number, 1);
-  $('where').textContent = `${number} / ${getLastNumber()} ▾`;
-  $('fsWhere').textContent = `${number} / ${getLastNumber()}`;
+  const activeOrder = getEffectiveSongOrder();
+  const prevSong = getAdjacentSong(number, -1, activeOrder);
+  const nextSong = getAdjacentSong(number, 1, activeOrder);
   $('prev').disabled = !prevSong;
   $('next').disabled = !nextSong;
-  $('fsPrev').hidden = !prevSong;
-  $('fsNext').hidden = !nextSong;
 
   renderLiveChrome();
   fitSongLines(page);
@@ -778,12 +1086,118 @@ export function renderAdmin() {
       }),
     );
 
+    const orderStatus = el('p', 'note');
+    const orderInfo = el('p', 'note');
+    const refreshOrderStatus = () => {
+      const snap = getOrderSnapshot();
+      if (snap?.appliedAt) {
+        const dt = new Date(snap.appliedAt).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+        orderInfo.textContent = `Last applied: ${dt} · ${snap.sungCount ?? 0} songs ranked`;
+      } else {
+        orderInfo.textContent = 'Not applied (using book order)';
+      }
+    };
+    refreshOrderStatus();
+
+    const buildSevenDayOrder = () => {
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - (DAYS_WINDOW - 1));
+      const cutoffStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(cutoff);
+      const totals = new Map();
+      const missingNumbers = new Set();
+
+      for (const [day, dayMap] of Object.entries(countsByDay)) {
+        if (day < cutoffStr) continue;
+        for (const [numStr, cnt] of Object.entries(dayMap || {})) {
+          const num = Number(numStr);
+          if (!getSong(num)) {
+            missingNumbers.add(num);
+            continue;
+          }
+          totals.set(num, (totals.get(num) || 0) + Number(cnt));
+        }
+      }
+
+      const sung = Array.from(totals.entries())
+        .filter(([, cnt]) => cnt > 0)
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+        .map(([num]) => num);
+      const sungSet = new Set(sung);
+      const unsung = getSongs()
+        .map((s) => s.number)
+        .filter((num) => !sungSet.has(num));
+
+      return {
+        order: [...sung, ...unsung],
+        sungCount: sung.length,
+        missingNumbers: Array.from(missingNumbers).sort((a, b) => a - b),
+      };
+    };
+
+    const applyOrderBtn = btn('cta', 'Apply this order to the songbook', async () => {
+      const { order: nextOrder, sungCount, missingNumbers } = buildSevenDayOrder();
+      if (sungCount === 0) {
+        orderStatus.className = 'admin-err';
+        orderStatus.textContent = 'No most-sung data to apply yet.';
+        return;
+      }
+      const snapshot = {
+        order: nextOrder,
+        sungCount,
+        appliedAt: new Date().toISOString(),
+      };
+      orderStatus.className = 'note';
+      orderStatus.textContent = 'Saving…';
+      const res = await saveAppSetting('song_order', JSON.stringify(snapshot));
+      if (!res.synced) {
+        orderStatus.className = 'admin-err';
+        orderStatus.textContent = `Failed to apply: ${res.error || 'Unknown error'}`;
+        return;
+      }
+      const verifyRes = await readAppSetting('song_order');
+      if (verifyRes.error || !verifyRes.data) {
+        orderStatus.className = 'admin-err';
+        orderStatus.textContent = `Write could not be verified: ${verifyRes.error || 'Empty row'}`;
+        return;
+      }
+      setOrderSnapshot(snapshot);
+      onOrderSnapshotChange();
+      refreshOrderStatus();
+      const missingNote = missingNumbers.length ? ` (Ignored missing: ${missingNumbers.join(', ')})` : '';
+      orderStatus.className = 'admin-ok';
+      orderStatus.textContent = `Saved ✓ · ${sungCount} songs ranked${missingNote}`;
+    });
+
+    const resetOrderBtn = btn('alt', 'Reset to book order', async () => {
+      orderStatus.className = 'note';
+      orderStatus.textContent = 'Resetting…';
+      const res = await saveAppSetting('song_order', '');
+      if (!res.synced) {
+        orderStatus.className = 'admin-err';
+        orderStatus.textContent = `Failed to reset: ${res.error || 'Unknown error'}`;
+        return;
+      }
+      setOrderSnapshot(null);
+      onOrderSnapshotChange();
+      refreshOrderStatus();
+      orderStatus.className = 'admin-ok';
+      orderStatus.textContent = 'Reset to book order for all devices.';
+    });
+
     statsBox.append(
       el('span', 'stanza-title', 'Most sung today'),
       daySelect,
       statsSummary,
       statsList,
       exportGrid,
+      orderInfo,
+      applyOrderBtn,
+      resetOrderBtn,
+      orderStatus,
     );
     drawStats();
 
@@ -1366,6 +1780,49 @@ function attachSwipe() {
   );
 }
 
+function attachPinchZoom() {
+  let startDist = 0;
+  let startSize = fontSize;
+
+  const dist = (touches) => {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  };
+
+  $('song').addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 2) {
+        startDist = dist(e.touches);
+        startSize = fontSize;
+      }
+    },
+    { passive: true },
+  );
+
+  $('song').addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length !== 2 || !startDist || currentView !== 'song') return;
+      const scale = dist(e.touches) / startDist;
+      const next = Math.round(startSize * scale);
+      if (next !== fontSize) {
+        setFontSize(next);
+      }
+    },
+    { passive: true },
+  );
+
+  $('song').addEventListener(
+    'touchend',
+    (e) => {
+      if (e.touches.length < 2) startDist = 0;
+    },
+    { passive: true },
+  );
+}
+
 export function initUI() {
   applyFontSize(0);
   applyFontPreset(fontPresetId, { persist: false });
@@ -1382,9 +1839,22 @@ export function initUI() {
 
   $('homeBtn').onclick = () => navigate('#/');
   $('songsBtn').onclick = () => navigate('#/songs');
-  $('openPad').onclick = openKeypad;
-  $('browseAll').onclick = () => navigate('#/songs');
-  $('where').onclick = openKeypad;
+  $('homeTabMost').onclick = () => {
+    setSongOrder('sung');
+    navigate('#/songs');
+  };
+  $('homeTabNo').onclick = () => {
+    setSongOrder('number');
+    navigate('#/songs');
+  };
+  $('homeTabAz').onclick = () => {
+    setSongOrder('book');
+    navigate('#/songs');
+  };
+  $('indexBtn').onclick = (e) => {
+    e.stopPropagation();
+    openIndexSheet();
+  };
 
   $('adminEditThis').onclick = () => {
     if (currentSong != null) navigate(`#/admin/edit/${currentSong}`);
@@ -1394,39 +1864,68 @@ export function initUI() {
 
   $('now').onclick = () => {
     const groupSong = getLiveState().groupSong;
-    if (groupSong != null) navigate(`#/song/${groupSong}`);
+    if (groupSong != null) {
+      navigate(`#/song/${groupSong}`);
+    }
   };
 
   $('prev').onclick = () => {
-    const target = getAdjacentSong(currentSong, -1);
+    const target = getAdjacentSong(currentSong, -1, getEffectiveSongOrder());
     if (target) navigate(`#/song/${target.number}`);
   };
   $('next').onclick = () => {
-    const target = getAdjacentSong(currentSong, 1);
+    const target = getAdjacentSong(currentSong, 1, getEffectiveSongOrder());
     if (target) navigate(`#/song/${target.number}`);
   };
 
-  $('share').onclick = () => {
+  const openShareConfirm = (e) => {
+    e?.stopPropagation?.();
     const n = currentSong;
     const song = getSong(n);
     if (!song) return;
-    openSheet(
-      el('h2', null, `Suggest song ${n} to everyone?`),
+    openCenteredSheet(
+      el('h2', null, 'இந்தப் பாடலை எல்லோருக்கும் பகிரவா?'),
+      el('div', 'num', n),
       el('p', 'note', song.title),
-      btn('cta', 'Yes, broadcast', async () => {
+      btn('btn-pine', 'ஆம், பகிரவும்', async () => {
         closeSheet();
-        setShareMsg('');
         sendingShare = true;
+        shareErrorUntil = 0;
         updateShareButton();
-        const res = await suggestSong(n);
+
+        let ok = false;
+        if (isAdminUser()) {
+          ok = await sendAdminSongNow(n, setAdminStatus);
+        } else {
+          const res = await suggestSong(n);
+          ok = Boolean(res.ok);
+        }
+
         sendingShare = false;
-        updateShareButton();
-        if (!res.ok) {
-          setShareMsg(res.message);
+        if (ok) {
+          triggerBroadcastLock();
+          showSimpleToast('பகிரப்பட்டது ✓', 3000);
+        } else {
+          shareErrorUntil = Date.now() + 3000;
+          updateShareButton();
+          clearTimeout(shareErrTimer);
+          shareErrTimer = window.setTimeout(() => {
+            shareErrorUntil = 0;
+            updateShareButton();
+          }, 3000);
         }
       }),
-      btn('alt', 'Cancel', closeSheet),
+      btn('alt', 'வேண்டாம்', closeSheet),
     );
+  };
+
+  $('share').onclick = openShareConfirm;
+  $('liveBanner').onclick = () => {
+    if (bannerSong != null) {
+      const target = bannerSong;
+      hideLiveBanner();
+      navigate(`#/song/${target}`);
+    }
   };
 
   $('goLive').onchange = () => {
@@ -1449,18 +1948,22 @@ export function initUI() {
   };
 
   $('q').oninput = renderRows;
-  const setOrder = (nextOrder) => {
-    order = nextOrder;
-    $('byNo').setAttribute('aria-pressed', String(order === 'number'));
-    $('byAz').setAttribute('aria-pressed', String(order === 'index'));
+  $('byMost').onclick = () => {
+    setSongOrder('sung');
     renderRows();
   };
-  $('byNo').onclick = () => setOrder('number');
-  $('byAz').onclick = () => setOrder('index');
+  $('byNo').onclick = () => {
+    setSongOrder('number');
+    renderRows();
+  };
+  $('byAz').onclick = () => {
+    setSongOrder('book');
+    renderRows();
+  };
+  syncOrderUI();
 
   const syncFitPills = () => {
     renderFitPill($('fitToggle'));
-    renderFitPill($('fsFitToggle'));
   };
   syncFitPills();
 
@@ -1472,18 +1975,6 @@ export function initUI() {
     if (currentView === 'song') fitSongLines($('page'));
   };
   $('fitToggle').onclick = toggleFit;
-  $('fsFitToggle').onclick = toggleFit;
-
-  $('fsPrev').onclick = (e) => {
-    e.stopPropagation();
-    const target = getAdjacentSong(currentSong, -1);
-    if (target) navigate(`#/song/${target.number}`);
-  };
-  $('fsNext').onclick = (e) => {
-    e.stopPropagation();
-    const target = getAdjacentSong(currentSong, 1);
-    if (target) navigate(`#/song/${target.number}`);
-  };
 
   $('bigger').onclick = () => applyFontSize(2);
   $('smaller').onclick = () => applyFontSize(-2);
@@ -1491,35 +1982,14 @@ export function initUI() {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   };
 
-  $('song').addEventListener('click', () => {
-    const sel = window.getSelection?.();
-    if (sel && sel.toString().length > 0) return;
-    toggleBars();
-  });
-
-  const headerEl = document.querySelector('header');
-  const navEl = $('nav');
-  for (const bar of [headerEl, navEl]) {
-    if (!bar) continue;
-    bar.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (currentView === 'song') scheduleHideBars();
-    });
-    bar.addEventListener(
-      'touchstart',
-      (e) => {
-        e.stopPropagation();
-        if (currentView === 'song') scheduleHideBars();
-      },
-      { passive: true },
-    );
-  }
-
   $('modal').onclick = (e) => {
     if (e.target === $('modal')) closeSheet();
   };
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !$('modal').hidden) closeSheet();
+  });
+  window.addEventListener('hashchange', () => {
+    if (!$('modal').hidden) closeSheet();
   });
 
   window.addEventListener('resize', () => {
@@ -1543,5 +2013,6 @@ export function initUI() {
   });
 
   attachSwipe();
+  attachPinchZoom();
   renderLiveChrome();
 }

@@ -196,15 +196,37 @@ export async function deleteAdminSong(number) {
 }
 
 export async function saveAppSetting(key, value) {
-  if (!adminActive || !supabase) return { synced: false };
+  if (!adminActive || !supabase) {
+    return { synced: false, error: !supabase ? 'Supabase not configured' : 'Not signed in as admin' };
+  }
   try {
     const { error } = await supabase.rpc('admin_set_setting', {
       p_key: key,
       p_value: String(value),
     });
-    return { synced: !error };
-  } catch {
-    return { synced: false };
+    if (error) {
+      console.error('saveAppSetting failed:', key, error);
+      return { synced: false, error: error.message || 'Database error' };
+    }
+    return { synced: true, error: null };
+  } catch (err) {
+    console.error('saveAppSetting exception:', key, err);
+    return { synced: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function readAppSetting(key) {
+  if (!supabase) return { data: null, error: 'Supabase not configured' };
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', key)
+      .maybeSingle();
+    if (error) return { data: null, error: error.message || 'Read failed' };
+    return { data: data?.value ?? null, error: null };
+  } catch (err) {
+    return { data: null, error: err?.message || 'Network error' };
   }
 }
 

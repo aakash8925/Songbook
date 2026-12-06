@@ -14,6 +14,7 @@ import {
   getSong,
   loadSongs,
   setOnSongsChange,
+  setOrderSnapshot,
   subscribeRemoteSongEdits,
   syncRemoteSongEdits,
 } from './songs.js';
@@ -22,7 +23,9 @@ import { startLiveSync, supabase } from './live.js';
 import { initAdmin } from './admin.js';
 import {
   applyFontPreset,
+  handleIncomingBroadcast,
   initUI,
+  onOrderSnapshotChange,
   renderAdmin,
   renderAdminEdit,
   renderAdminSongs,
@@ -31,8 +34,6 @@ import {
   renderLiveChrome,
   renderSong,
   renderStatus,
-  showAdminSongPopup,
-  showToast,
 } from './ui.js';
 
 initUI();
@@ -131,13 +132,41 @@ async function boot() {
   if (supabase) {
     syncRemoteSongEdits(supabase);
     subscribeRemoteSongEdits(supabase);
+    const applySettingRow = (row) => {
+      if (!row?.key) return;
+      if (row.key === 'font' && row.value) {
+        applyFontPreset(row.value);
+      } else if (row.key === 'song_order') {
+        try {
+          const parsed = row.value ? JSON.parse(row.value) : null;
+          setOrderSnapshot(parsed);
+        } catch {
+          setOrderSnapshot(null);
+        }
+        onOrderSnapshotChange();
+      }
+    };
     supabase
       .from('app_settings')
-      .select('value')
-      .eq('key', 'font')
-      .maybeSingle()
+      .select('key,value')
+      .in('key', ['font', 'song_order'])
       .then(({ data, error }) => {
-        if (!error && data?.value) applyFontPreset(data.value);
+        if (error || !Array.isArray(data)) return;
+        const fontRow = data.find((r) => r.key === 'font');
+        if (fontRow?.value) applyFontPreset(fontRow.value);
+
+        const orderRow = data.find((r) => r.key === 'song_order');
+        if (orderRow?.value) {
+          try {
+            setOrderSnapshot(JSON.parse(orderRow.value));
+          } catch {
+            setOrderSnapshot(null);
+          }
+        } else {
+          // Server has no active snapshot (or was reset) — clear any stale localStorage snapshot.
+          setOrderSnapshot(null);
+        }
+        onOrderSnapshotChange();
       })
       .catch(() => {});
     try {
@@ -145,10 +174,8 @@ async function boot() {
         .channel('app-settings-sync')
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.font' },
-          (payload) => {
-            if (payload.new?.value) applyFontPreset(payload.new.value);
-          },
+          { event: '*', schema: 'public', table: 'app_settings' },
+          (payload) => applySettingRow(payload.new),
         )
         .subscribe();
     } catch {
@@ -159,17 +186,9 @@ async function boot() {
   startLiveSync({
     onStateChange: () => renderLiveChrome(),
     onConnectionChange: () => renderLiveChrome(),
-    onAdminSong: (n) => {
-      renderLiveChrome();
-      showAdminSongPopup(n);
-    },
-    onSuggestion: (n) => {
-      showToast('Someone suggests', n, { allowMakeGroup: true });
-    },
-    onAccepted: (n) => {
-      renderLiveChrome();
-      showToast('Admin accepted your song', n, { allowMakeGroup: false });
-    },
+    onAdminSong: (n) => handleIncomingBroadcast(n),
+    onSuggestion: (n) => handleIncomingBroadcast(n),
+    onAccepted: (n) => handleIncomingBroadcast(n),
   });
 
   registerServiceWorker();
