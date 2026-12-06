@@ -218,11 +218,8 @@ export function fitSongLines(articleEl) {
   articleEl.classList.remove('measuring');
 }
 
-function renderSongBody(container, song, { showHeaderTitle = false } = {}) {
-  const nodes = [el('div', 'num', song.number)];
-  if (showHeaderTitle && song.title) {
-    nodes.push(el('h2', null, song.title));
-  }
+function renderSongBody(container, song) {
+  const nodes = [el('h1', 'song-heading', `${song.number}. ${song.title}`)];
   if (song.note) {
     nodes.push(el('p', 'note', song.note));
   }
@@ -233,7 +230,6 @@ function renderSongBody(container, song, { showHeaderTitle = false } = {}) {
     const body = el('div');
     verse.append(el('span', 'n', b.n ? `${b.n}.` : ''), body);
     (b.lines || []).forEach((line) => body.append(el('div', 'line', line)));
-    if (b.cue) body.append(el('span', 'cue', `— ${b.cue}`));
     nodes.push(verse);
   });
 
@@ -267,6 +263,7 @@ async function releaseWakeLock() {
 function hideBars() {
   clearTimeout(barsTimer);
   barsVisible = false;
+  document.body.classList.remove('bars-open');
   document.querySelector('header')?.classList.remove('is-visible');
   $('nav')?.classList.remove('is-visible');
 }
@@ -278,6 +275,7 @@ function scheduleHideBars() {
 
 function showBars() {
   barsVisible = true;
+  document.body.classList.add('bars-open');
   document.querySelector('header')?.classList.add('is-visible');
   $('nav')?.classList.add('is-visible');
   scheduleHideBars();
@@ -374,17 +372,23 @@ export function renderLiveChrome() {
   conn.hidden = !live.configured;
   if (live.configured) {
     conn.classList.toggle('ok', live.connected);
-    $('connText').textContent = live.connected ? 'Connected' : 'Reconnecting';
+    const label = live.connected ? 'Connected' : 'Offline';
+    conn.title = label;
+    $('homeBtn').setAttribute('aria-label', `Home (${label})`);
+  } else {
+    $('homeBtn').setAttribute('aria-label', 'Home');
   }
 
   const now = $('now');
   const groupSongObj = live.groupSong != null ? getSong(live.groupSong) : null;
   now.hidden = !groupSongObj;
   if (groupSongObj) {
-    now.replaceChildren(
+    const info = el('div');
+    info.append(
       el('small', null, 'The group is singing'),
       el('span', null, `${groupSongObj.number}. ${groupSongObj.title}`),
     );
+    now.replaceChildren(info, el('span', 'now-arrow', '›'));
   }
 
   const eyebrow = $('groupEyebrow');
@@ -479,12 +483,13 @@ export function showAdminSongPopup(songNumber) {
 
 export function openKeypad() {
   let value = '';
-  const out = el('div', 'big', '–');
+  const out = el('div', 'big is-empty', 'Song number');
   const name = el('p', 'note', 'Type a song number');
   const keys = el('div', 'keys');
 
   const update = () => {
-    out.textContent = value || '–';
+    out.textContent = value || 'Song number';
+    out.classList.toggle('is-empty', !value);
     if (!value) {
       name.textContent = 'Type a song number';
       return;
@@ -502,24 +507,57 @@ export function openKeypad() {
   });
 
   ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '✕'].forEach((k) => {
-    keys.append(
-      btn('', k, () => {
-        if (k === '✕') {
-          closeSheet();
-          return;
-        }
-        value = k === '⌫' ? value.slice(0, -1) : (value + k).slice(0, 3);
-        update();
-      }),
-    );
+    const keyBtn = btn('', k, () => {
+      if (k === '✕') {
+        closeSheet();
+        return;
+      }
+      value = k === '⌫' ? value.slice(0, -1) : (value + k).slice(0, 3);
+      update();
+    });
+    if (k === '✕') keyBtn.setAttribute('aria-label', 'Close');
+    if (k === '⌫') keyBtn.setAttribute('aria-label', 'Backspace');
+    keys.append(keyBtn);
   });
 
   openSheet(out, name, keys, go);
 }
 
+function getRecentSongs() {
+  try {
+    const raw = store.get('recentSongs');
+    const nums = raw ? JSON.parse(raw) : [];
+    return Array.isArray(nums) ? nums.map((n) => getSong(n)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentSong(number) {
+  try {
+    const raw = store.get('recentSongs');
+    const prev = raw ? JSON.parse(raw) : [];
+    const next = [number, ...(Array.isArray(prev) ? prev.filter((n) => n !== number) : [])].slice(0, 5);
+    store.set('recentSongs', JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function renderHome() {
   setVisibleScreen('home');
   renderLiveChrome();
+  const recent = getRecentSongs();
+  $('recentWrap').hidden = recent.length === 0;
+  if (recent.length) {
+    $('recentList').replaceChildren(
+      ...recent.map((s) => {
+        const item = btn('recent-item', '', () => navigate(`#/song/${s.number}`));
+        item.append(el('b', null, s.number), el('span', null, s.title));
+        return item;
+      }),
+    );
+  }
   window.scrollTo(0, 0);
 }
 
@@ -556,17 +594,20 @@ export function renderSong(number) {
     setShareMsg('');
   }
   currentSong = number;
+  recordRecentSong(number);
   setVisibleScreen('song');
 
   const live = getLiveState();
   const page = $('page');
-  renderSongBody(page, song, { showHeaderTitle: false });
+  renderSongBody(page, song);
 
   const prevSong = getAdjacentSong(number, -1);
   const nextSong = getAdjacentSong(number, 1);
   $('where').textContent = `${number} / ${getLastNumber()} ▾`;
   $('prev').disabled = !prevSong;
   $('next').disabled = !nextSong;
+  $('fsPrev').hidden = !prevSong;
+  $('fsNext').hidden = !nextSong;
 
   renderLiveChrome();
   fitSongLines(page);
@@ -877,7 +918,7 @@ export function renderAdminEdit(numberOrNull) {
 
   const updatePreview = () => {
     const clean = buildCleanSong();
-    renderSongBody(previewWrap, clean, { showHeaderTitle: true });
+    renderSongBody(previewWrap, clean);
     fitSongLines(previewWrap);
   };
 
@@ -1135,40 +1176,38 @@ export function renderStatus(message, actionLabel, onAction) {
   window.scrollTo(0, 0);
 }
 
-function attachSwipe() {
-  let startX = 0;
-  let startY = 0;
-  let tracking = false;
-
-  $('song').addEventListener(
-    'touchstart',
-    (e) => {
-      if (e.touches.length !== 1 || !$('modal').hidden) {
-        tracking = false;
-        return;
-      }
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      tracking = true;
-    },
-    { passive: true },
-  );
-
-  $('song').addEventListener(
-    'touchend',
-    (e) => {
-      if (!tracking || e.changedTouches.length !== 1 || currentView !== 'song') return;
-      tracking = false;
-      const dx = e.changedTouches[0].clientX - startX;
-      const dy = e.changedTouches[0].clientY - startY;
-      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-      const target = getAdjacentSong(currentSong, dx < 0 ? 1 : -1);
-      if (target) {
-        navigate(`#/song/${target.number}`);
-      }
-    },
-    { passive: true },
-  );
+function renderFitPill(buttonEl) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 14');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (fitLines) {
+    const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    l.setAttribute('x1', '1');
+    l.setAttribute('y1', '7');
+    l.setAttribute('x2', '15');
+    l.setAttribute('y2', '7');
+    svg.append(l);
+  } else {
+    const l1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    l1.setAttribute('x1', '1');
+    l1.setAttribute('y1', '4');
+    l1.setAttribute('x2', '12');
+    l1.setAttribute('y2', '4');
+    const l2 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    l2.setAttribute('x1', '1');
+    l2.setAttribute('y1', '10');
+    l2.setAttribute('x2', '10');
+    l2.setAttribute('y2', '10');
+    svg.append(l1, l2);
+  }
+  buttonEl.replaceChildren(svg, el('span', null, fitLines ? 'ஒரே வரி' : 'பல வரி'));
+  buttonEl.setAttribute('aria-pressed', String(fitLines));
 }
 
 export function initUI() {
@@ -1263,15 +1302,31 @@ export function initUI() {
   $('byNo').onclick = () => setOrder('number');
   $('byAz').onclick = () => setOrder('index');
 
-  const fitBtn = $('fitToggle');
-  fitBtn.textContent = fitLines ? 'Fit' : 'Wrap';
-  fitBtn.setAttribute('aria-pressed', String(fitLines));
-  fitBtn.onclick = () => {
+  const syncFitPills = () => {
+    renderFitPill($('fitToggle'));
+    renderFitPill($('fsFitToggle'));
+  };
+  syncFitPills();
+
+  const toggleFit = (e) => {
+    e.stopPropagation();
     fitLines = !fitLines;
     store.set('fitLines', fitLines ? 'true' : 'false');
-    fitBtn.textContent = fitLines ? 'Fit' : 'Wrap';
-    fitBtn.setAttribute('aria-pressed', String(fitLines));
+    syncFitPills();
     if (currentView === 'song') fitSongLines($('page'));
+  };
+  $('fitToggle').onclick = toggleFit;
+  $('fsFitToggle').onclick = toggleFit;
+
+  $('fsPrev').onclick = (e) => {
+    e.stopPropagation();
+    const target = getAdjacentSong(currentSong, -1);
+    if (target) navigate(`#/song/${target.number}`);
+  };
+  $('fsNext').onclick = (e) => {
+    e.stopPropagation();
+    const target = getAdjacentSong(currentSong, 1);
+    if (target) navigate(`#/song/${target.number}`);
   };
 
   $('bigger').onclick = () => applyFontSize(2);
@@ -1331,6 +1386,5 @@ export function initUI() {
     }
   });
 
-  attachSwipe();
   renderLiveChrome();
 }

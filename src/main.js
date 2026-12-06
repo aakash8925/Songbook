@@ -112,7 +112,12 @@ async function boot() {
     }
   });
 
-  await initAdmin(() => {
+  startRouter((route) => {
+    activeRoute = route;
+    renderCurrentRoute();
+  });
+
+  initAdmin(() => {
     renderLiveChrome();
     if (
       activeRoute.screen === 'admin' ||
@@ -124,17 +129,18 @@ async function boot() {
   });
 
   if (supabase) {
-    await syncRemoteSongEdits(supabase);
+    syncRemoteSongEdits(supabase);
     subscribeRemoteSongEdits(supabase);
+    supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'font')
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!error && data?.value) applyFontPreset(data.value);
+      })
+      .catch(() => {});
     try {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'font')
-        .maybeSingle();
-      if (!error && data?.value) {
-        applyFontPreset(data.value);
-      }
       supabase
         .channel('app-settings-sync')
         .on(
@@ -149,11 +155,6 @@ async function boot() {
       // Ignore if optional app_settings table has not been applied yet.
     }
   }
-
-  startRouter((route) => {
-    activeRoute = route;
-    renderCurrentRoute();
-  });
 
   startLiveSync({
     onStateChange: () => renderLiveChrome(),

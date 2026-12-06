@@ -8,3 +8,4 @@ all_pages_combined.txt
 parse_songs.py
 prototype.html
 scripts/
+.env.example

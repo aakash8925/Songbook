@@ -29,14 +29,15 @@
       </div>
     </div>
     <header>
-      <button id="homeBtn" type="button" aria-label="Home">⌂</button>
+      <button id="homeBtn" class="home-icon-btn" type="button" aria-label="Home">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true">
+          <path d="M12 3.2 3 10.6v10.2h6.2v-6.2h5.6v6.2H21V10.6L12 3.2z"/>
+        </svg>
+        <span id="connStatus" class="conn-badge" hidden aria-hidden="true"></span>
+      </button>
       <button id="songsBtn" type="button">Songs</button>
       <span class="sp"></span>
-      <span id="connStatus" class="conn" hidden aria-live="polite">
-        <span class="dot" aria-hidden="true"></span>
-        <span id="connText">Reconnecting</span>
-      </span>
-      <button id="fitToggle" class="chip" type="button" hidden aria-pressed="true">Fit</button>
+      <button id="fitToggle" class="fit-pill" type="button" hidden aria-pressed="true"></button>
       <button id="smaller" type="button" aria-label="Smaller text">A−</button>
       <button id="bigger" type="button" aria-label="Larger text">A+</button>
       <button id="theme" type="button" aria-label="Light or dark">◐</button>
@@ -49,11 +50,15 @@
         </div>
         <button id="now" type="button" hidden></button>
         <label id="followWrap" class="follow" hidden>
-          <input type="checkbox" id="followAdmin">
           <span>Follow admin</span>
+          <input type="checkbox" id="followAdmin" class="switch">
         </label>
-        <button id="openPad" class="cta" type="button">Go to song number</button>
-        <button id="browseAll" class="alt" type="button">Browse all songs</button>
+        <button id="openPad" class="cta home-btn" type="button">Go to song number</button>
+        <button id="browseAll" class="alt home-btn" type="button">Browse all songs</button>
+        <div id="recentWrap" class="recent-wrap" hidden>
+          <p class="eyebrow">Recently opened</p>
+          <div id="recentList" class="recent-list"></div>
+        </div>
       </section>
       <section id="list" hidden>
         <input type="search" id="q" placeholder="Number or title" aria-label="Search songs" autocomplete="off">
@@ -64,6 +69,9 @@
         <div id="rows"></div>
       </section>
       <section id="song" hidden>
+        <button id="fsFitToggle" class="fs-fit-pill" type="button" aria-pressed="true"></button>
+        <button id="fsPrev" class="edge-arrow edge-prev" type="button" aria-label="Previous song">‹</button>
+        <button id="fsNext" class="edge-arrow edge-next" type="button" aria-label="Next song">›</button>
         <article id="page"></article>
       </section>
       <section id="admin" hidden></section>
