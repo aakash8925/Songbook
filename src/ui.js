@@ -1330,6 +1330,42 @@ function renderFitPill(buttonEl) {
   buttonEl.setAttribute('aria-pressed', String(fitLines));
 }
 
+function attachSwipe() {
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+
+  $('song').addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1 || !$('modal').hidden) {
+        tracking = false;
+        return;
+      }
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      tracking = true;
+    },
+    { passive: true },
+  );
+
+  $('song').addEventListener(
+    'touchend',
+    (e) => {
+      if (!tracking || e.changedTouches.length !== 1 || currentView !== 'song') return;
+      tracking = false;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      const target = getAdjacentSong(currentSong, dx < 0 ? 1 : -1);
+      if (target) {
+        navigate(`#/song/${target.number}`);
+      }
+    },
+    { passive: true },
+  );
+}
+
 export function initUI() {
   applyFontSize(0);
   applyFontPreset(fontPresetId, { persist: false });
@@ -1506,5 +1542,6 @@ export function initUI() {
     }
   });
 
+  attachSwipe();
   renderLiveChrome();
 }
