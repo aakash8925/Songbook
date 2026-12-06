@@ -207,3 +207,14 @@ export async function saveAppSetting(key, value) {
     return { synced: false };
   }
 }
+
+export async function fetchBroadcastCounts() {
+  if (!adminActive || !supabase) return null;
+  try {
+    const { data, error } = await supabase.rpc('admin_get_broadcast_counts');
+    if (error || !data || typeof data !== 'object') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}

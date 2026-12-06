@@ -13,6 +13,7 @@ import { getLiveState, isLiveConfigured, suggestSong } from './live.js';
 import {
   cancelPendingAdminSong,
   deleteAdminSong,
+  fetchBroadcastCounts,
   isAdminUser,
   saveAdminSong,
   saveAppSetting,
@@ -218,8 +219,11 @@ export function fitSongLines(articleEl) {
   articleEl.classList.remove('measuring');
 }
 
-function renderSongBody(container, song) {
-  const nodes = [el('h1', 'song-heading', `${song.number}. ${song.title}`)];
+function renderSongBody(container, song, { showHeaderTitle = false } = {}) {
+  const nodes = [el('div', 'num', song.number)];
+  if (showHeaderTitle && song.title) {
+    nodes.push(el('h2', null, song.title));
+  }
   if (song.note) {
     nodes.push(el('p', 'note', song.note));
   }
@@ -604,6 +608,7 @@ export function renderSong(number) {
   const prevSong = getAdjacentSong(number, -1);
   const nextSong = getAdjacentSong(number, 1);
   $('where').textContent = `${number} / ${getLastNumber()} ▾`;
+  $('fsWhere').textContent = `${number} / ${getLastNumber()}`;
   $('prev').disabled = !prevSong;
   $('next').disabled = !nextSong;
   $('fsPrev').hidden = !prevSong;
@@ -675,12 +680,127 @@ export function renderAdmin() {
     };
     drawFontButtons();
 
+    const statsBox = el('div', 'font-box');
+    const todayKolkata = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    let countsByDay = { [todayKolkata]: {} };
+    let selectedDay = todayKolkata;
+
+    const daySelect = document.createElement('select');
+    daySelect.className = 'field';
+    daySelect.setAttribute('aria-label', 'Previous days');
+
+    const statsSummary = el('p', 'note');
+    const statsList = el('div');
+
+    const getRankedForDay = (day) => {
+      const dayMap = countsByDay[day] || {};
+      return Object.entries(dayMap)
+        .map(([numStr, count]) => {
+          const number = Number(numStr);
+          return {
+            number,
+            title: getSong(number)?.title || `Song ${number}`,
+            count: Number(count),
+          };
+        })
+        .filter((r) => r.count > 0)
+        .sort((a, b) => b.count - a.count || a.number - b.number)
+        .map((r, idx) => ({ rank: idx + 1, ...r }));
+    };
+
+    const drawStats = () => {
+      const days = Array.from(new Set([todayKolkata, ...Object.keys(countsByDay)])).sort().reverse();
+      daySelect.replaceChildren(
+        ...days.map((d) => {
+          const opt = document.createElement('option');
+          opt.value = d;
+          opt.textContent = d === todayKolkata ? `${d} (Today)` : d;
+          return opt;
+        }),
+      );
+      daySelect.value = selectedDay;
+
+      const ranked = getRankedForDay(selectedDay);
+      const total = ranked.reduce((sum, r) => sum + r.count, 0);
+      statsSummary.textContent = `${selectedDay} · Total broadcasts: ${total}`;
+
+      if (!ranked.length) {
+        statsList.replaceChildren(el('p', 'note', 'No songs broadcast yet today'));
+        return;
+      }
+
+      statsList.replaceChildren(
+        ...ranked.map((r) => {
+          const row = el('div', 'stats-row');
+          row.append(
+            el('span', 'stats-rank', `#${r.rank}`),
+            el('b', null, r.number),
+            el('span', null, r.title),
+            el('span', 'stats-count', `${r.count}×`),
+          );
+          return row;
+        }),
+      );
+    };
+
+    daySelect.onchange = () => {
+      selectedDay = daySelect.value;
+      drawStats();
+    };
+
+    const exportGrid = el('div', 'grid-2');
+    exportGrid.append(
+      btn('alt', 'Export CSV', () => {
+        const ranked = getRankedForDay(selectedDay);
+        const csv = [
+          'rank,song_number,title,count',
+          ...ranked.map((r) => `${r.rank},${r.number},"${r.title.replace(/"/g, '""')}",${r.count}`),
+        ].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `most-sung-${selectedDay}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }),
+      btn('alt', 'Export JSON', () => {
+        const ranked = getRankedForDay(selectedDay);
+        const blob = new Blob([JSON.stringify({ date: selectedDay, songs: ranked }, null, 2)], {
+          type: 'application/json',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `most-sung-${selectedDay}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }),
+    );
+
+    statsBox.append(
+      el('span', 'stanza-title', 'Most sung today'),
+      daySelect,
+      statsSummary,
+      statsList,
+      exportGrid,
+    );
+    drawStats();
+
+    fetchBroadcastCounts().then((remote) => {
+      if (remote && Object.keys(remote).length) {
+        countsByDay = remote;
+        drawStats();
+      }
+    });
+
     card.append(
       el('h2', null, 'Admin'),
       el('p', 'note', 'Signed in as admin.'),
       btn('cta', `Manage & edit songs (${getSongs().length})`, () => navigate('#/admin/songs')),
       btn('alt', '+ Add new song', () => navigate('#/admin/new')),
       btn('alt', 'Open songbook', () => navigate('#/')),
+      statsBox,
       fontBox,
       btn('alt', 'Sign out', async () => {
         await signOutAdmin();
@@ -918,7 +1038,7 @@ export function renderAdminEdit(numberOrNull) {
 
   const updatePreview = () => {
     const clean = buildCleanSong();
-    renderSongBody(previewWrap, clean);
+    renderSongBody(previewWrap, clean, { showHeaderTitle: true });
     fitSongLines(previewWrap);
   };
 
